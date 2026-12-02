@@ -181,11 +181,11 @@ The server reaches the app two ways and picks the cheaper one for each call.
 
 **No silent switching.** Every response says which path ran: `(input: js)`, `(input: os/runner)`, `(layout: js)`, `(layout: os)`, with the reason when a path was skipped.
 
-Measured in the project's own field tests against a busy video feed:
+Measured in the project's own tests against a busy video feed:
 
 | | Native driver | The tool it replaces |
 |---|---|---|
-| iOS simulator, one feed swipe, median of 40 | **0.93 s** | axe: 26.68 s, 3 of 40 timed out at 90 s |
+| iOS 26 simulator, one feed swipe, median of 40 (December 2026) | **0.90 s** | axe 2.2.0: 3.65 s, 20 of 40 took 11–20 s |
 | Android emulator, view hierarchy over a playing video, median of 10 | **4.60 s**, 10 of 10 answered | `uiautomator dump`: 27.10 s, 9 of 10 failed |
 
 ## Tool reference
