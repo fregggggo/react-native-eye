@@ -1,6 +1,6 @@
 {
   "name": "react-native-eye",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Gives Claude eyes and hands in a running React Native app: screen, taps, logs, network, state and errors over Metro.",
   "author": {
     "name": "fregggggo",
