@@ -58,6 +58,39 @@ IOS_HOST_APP="RNERunner.app"
 IOS_RUNNER_BUNDLE_ID="dev.rneye.runnerUITests.xctrunner"
 IOS_XCODE_VERSION=""
 
+# Xcode 27 stopped copying XCTest into the UI-test runner app (xcodebuild now passes
+# DYLD_FRAMEWORK_PATH instead), but the runner is started with `simctl launch`, which passes
+# nothing: dyld then fails on @rpath/XCTest.framework. Embed the @rpath closure of the runner
+# and the test plugin from the simulator platform, weak links included (UI queries need
+# XCTAutomationSupport, which everything links weakly). A no-op when Xcode embedded them.
+embed_xctest() {
+  local app="$1" dir="$1/Frameworks" plat dep rest name src d i=0
+  plat="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)/Developer"
+  local todo=("$app/${IOS_RUNNER_APP%.app}" "$app/PlugIns/RNERunnerUITests.xctest/RNERunnerUITests")
+  mkdir -p "$dir"
+  while (( i < ${#todo[@]} )); do
+    while read -r dep rest; do
+      [[ "$dep" == @rpath/* ]] || continue
+      name="${dep#@rpath/}"
+      name="${name%%/*}" # XCTest.framework or libXCTestSwiftSupport.dylib
+      [[ -e "$dir/$name" ]] && continue
+      src=""
+      for d in Library/Frameworks Library/PrivateFrameworks usr/lib; do
+        [[ -e "$plat/$d/$name" ]] && { src="$plat/$d/$name"; break; }
+      done
+      if [[ -z "$src" ]]; then
+        [[ "$rest" == *weak* ]] && continue
+        die "$name (linked by ${todo[i]}) is not in $plat"
+      fi
+      ditto "$src" "$dir/$name"
+      codesign --force --sign - --timestamp=none "$dir/$name" 2>>"$2" || die "codesign $name failed (log: $2)"
+      [[ "$name" == *.framework ]] && todo+=("$dir/$name/${name%.framework}") || todo+=("$dir/$name")
+    done < <(otool -L -arch arm64 "${todo[i]}" | tail -n +2)
+    i=$((i + 1))
+  done
+  [[ -e "$dir/XCTest.framework" ]] || die "XCTest.framework is not embedded in $app"
+}
+
 build_ios() {
   [[ "$(uname -s)" == "Darwin" ]] || die "the iOS runner builds only on macOS"
   command -v xcodebuild >/dev/null || die "xcodebuild not found — install Xcode and run xcode-select"
@@ -104,6 +137,7 @@ build_ios() {
   # The apps sit directly in build/drivers/ios, not in Debug-iphonesimulator/.
   sed 's#__TESTROOT__/Debug-iphonesimulator#__TESTROOT__#g' "$xctestrun" >"$dest/RNERunner.xctestrun"
   plutil -lint "$dest/RNERunner.xctestrun" >/dev/null || die "rewritten xctestrun is not a valid plist"
+  embed_xctest "$dest/$IOS_RUNNER_APP" "$buildlog"
 
   # Stamp the driver version into the runner app (Bundle.main of the running test), then
   # re-sign ad hoc because editing Info.plist invalidates the existing signature.
