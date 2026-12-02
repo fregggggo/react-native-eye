@@ -150,6 +150,19 @@ export function findByText(els: Element[], text: string): Element {
     "placeholder match",
   );
   if (subsPh) return subsPh;
+  // iOS accessibility merges a row's child labels with ", " ("Cat Barista Videos, 4 days ago"), and
+  // observe shows that merged label when it reads the native tree; the JS tree has each part on its
+  // own. The parts are tried in order, so the row's title wins; an ambiguous part still refuses.
+  const parts = text.split(", ").map((p) => p.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    for (const part of parts) {
+      try {
+        return findByText(els, part);
+      } catch (err) {
+        if (!(err instanceof UserInputError) || !/^No element matching/.test(err.message)) throw err;
+      }
+    }
+  }
   throw new UserInputError(`No element matching text "${text}".`);
 }
 

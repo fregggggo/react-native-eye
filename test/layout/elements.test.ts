@@ -30,6 +30,24 @@ describe("elements", () => {
     expect(el.cy).toBe(20); // the exact "Login", not "Login again"
   });
 
+  // observe shows iOS's merged accessibility label for a row; the JS tree has the parts apart.
+  it("findByText resolves a merged iOS label to the row's title", () => {
+    const els = toElements([
+      { text: "Cat Barista Videos", x: 0, y: 0, w: 300, h: 40 },
+      { text: "4 days ago", x: 0, y: 40, w: 100, h: 20 },
+    ]);
+    expect(findByText(els, "Cat Barista Videos, 4 days ago").text).toBe("Cat Barista Videos");
+  });
+
+  it("findByText still refuses a merged label whose title is ambiguous, and one that matches nothing", () => {
+    const els = toElements([
+      { text: "Simple OK Request", x: 0, y: 0, w: 300, h: 40 },
+      { text: "Simple OK Request", x: 0, y: 60, w: 300, h: 40 },
+    ]);
+    expect(() => findByText(els, "Simple OK Request, 21 hr ago")).toThrow(/Ambiguous/);
+    expect(() => findByText(els, "Nope, never")).toThrow(/No element matching text "Nope, never"/);
+  });
+
   it("findByText throws listing candidates on ambiguous substring", () => {
     expect(() => findByText(toElements(raw), "Logi")).toThrow(/Login|candidates/i);
   });
