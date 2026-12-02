@@ -20,8 +20,12 @@ export const TIMEOUTS = {
   layout: 45_000,
   install: 300_000,
   launch: 120_000,
-  /** one OCR helper run over a full-resolution screenshot */
-  ocr: 30_000,
+  /**
+   * One OCR helper run over a full-resolution screenshot: about a second warm. A cold Vision
+   * model (after a macOS update) compiles for the Neural Engine for minutes; that finishes in
+   * the background (see VisionOcr), so waiting longer here only burns the agent's time.
+   */
+  ocr: 10_000,
   /** one-off swiftc of the OCR helper; a cold module cache makes the first build slow */
   compile: 180_000,
 } as const;

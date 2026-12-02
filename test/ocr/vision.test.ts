@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename } from "node:path";
-import { VisionOcr } from "../../src/ocr/vision.js";
+import { VisionOcr, startVisionWarmup } from "../../src/ocr/vision.js";
 import { DriverError } from "../../src/core/errors.js";
 
 const RESULT = {
@@ -130,5 +130,62 @@ describe("VisionOcr", () => {
 
   it("names the binary after the source hash", () => {
     expect(basename(new VisionOcr(fakeRunner().runner, dir).binPath())).toMatch(/^rne-ocr-[0-9a-f]{12}$/);
+  });
+
+  // 2026-12-02: a cold Vision model compiles for minutes; killing the helper at the timeout
+  // aborted the compile, so every call timed out again. The timeout now hands off to a warm-up.
+  it("on a timeout starts a background warm-up and points at get_layout", async () => {
+    const { runner: base } = fakeRunner();
+    const runner = (async (cmd: string, args: string[], o: any) => {
+      if (cmd === "swiftc") return base(cmd, args, o);
+      throw new DriverError(`${cmd} timed out after 10000ms (killed).`);
+    }) as any;
+    const warmups: string[][] = [];
+    const ocr = new VisionOcr(runner, dir, async (bin, png) => (warmups.push([bin, png]), true));
+    const err = await ocr.recognize("/shot.png").catch((e) => e);
+    expect(err).toBeInstanceOf(DriverError);
+    expect(err.message).toMatch(/Neural Engine/);
+    expect(err.message).toMatch(/continues in the background/);
+    expect(err.message).toMatch(/get_layout/);
+    expect(warmups).toEqual([[ocr.binPath(), "/shot.png"]]);
+  });
+
+  it("does not start a warm-up for other helper failures", async () => {
+    const { runner: base } = fakeRunner();
+    const runner = (async (cmd: string, args: string[], o: any) => {
+      if (cmd === "swiftc") return base(cmd, args, o);
+      throw new DriverError(`${cmd} failed: could not decode image`);
+    }) as any;
+    let warmed = false;
+    const ocr = new VisionOcr(runner, dir, async () => (warmed = true));
+    await expect(ocr.recognize("/x.png")).rejects.toThrow(/could not decode image/);
+    expect(warmed).toBe(false);
+  });
+
+  it("startVisionWarmup runs the helper on a copy of the image, detached, then removes the copy", async () => {
+    const bin = join(dir, "fake-ocr");
+    const marker = join(dir, "ran");
+    await writeFile(bin, `#!/bin/sh\necho "$1" > "${marker}"\n`, { mode: 0o755 });
+    const png = join(dir, "shot.png");
+    await writeFile(png, "png");
+    expect(await startVisionWarmup(bin, png)).toBe(true);
+    for (let i = 0; i < 50 && !(existsSync(marker) && !existsSync(`${png}.warmup.png`)); i++) await new Promise((r) => setTimeout(r, 50));
+    expect((await readFile(marker, "utf8")).trim()).toBe(`${png}.warmup.png`);
+    expect(existsSync(`${png}.warmup.png`)).toBe(false);
+    expect(existsSync(png)).toBe(true);
+    for (let i = 0; i < 20 && existsSync(`${bin}.warming`); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(`${bin}.warming`)).toBe(false);
+  });
+
+  it("startVisionWarmup starts only one warm-up per binary across processes, and takes over a stale lock", async () => {
+    const bin = join(dir, "fake-ocr");
+    await writeFile(bin, "#!/bin/sh\n", { mode: 0o755 });
+    const png = join(dir, "shot.png");
+    await writeFile(png, "png");
+    await writeFile(`${bin}.warming`, ""); // another server's warm-up is running
+    expect(await startVisionWarmup(bin, png)).toBe(false);
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    await utimes(`${bin}.warming`, old, old); // ...or died long ago
+    expect(await startVisionWarmup(bin, png)).toBe(true);
   });
 });

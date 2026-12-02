@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { run as defaultRun, TIMEOUTS } from "../core/exec.js";
@@ -18,6 +19,61 @@ export function ocrSourceHash(): string {
 // Two first calls in flight at once must not both run swiftc into the same path.
 const inflight = new Map<string, Promise<string>>();
 
+/** Upper bound for one background warm-up; the cold compile measured 2–6 min on an M1 Pro. */
+const WARMUP_MAX_S = 600;
+
+/**
+ * One warm-up per helper binary across every server process: each session runs its own server,
+ * and parallel warm-ups fight over the Neural Engine compiler so none of them finishes. A lock
+ * older than the warm-up's own limit belongs to a warm-up that died, and is taken over.
+ */
+async function takeWarmupLock(lock: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await (await open(lock, "wx")).close();
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return false;
+      const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+      if (age < WARMUP_MAX_S * 1000) return false;
+      await rm(lock, { force: true });
+    }
+  }
+  return false;
+}
+
+/**
+ * Runs the helper once more, detached and unkilled, so Vision can finish compiling its model and
+ * cache it. Killing the helper at the timeout aborted that compile, so every later call started
+ * it over and timed out again, forever (2026-12-02). Detached: it outlives this server if needed.
+ */
+export async function startVisionWarmup(bin: string, pngPath: string): Promise<boolean> {
+  const lock = `${bin}.warming`;
+  if (!(await takeWarmupLock(lock))) return false;
+  const copy = `${pngPath}.warmup.png`;
+  try {
+    await copyFile(pngPath, copy); // the caller deletes its screenshot right after we return
+  } catch {
+    await rm(lock, { force: true });
+    return false;
+  }
+  spawn(
+    "/bin/sh",
+    [
+      "-c",
+      // the helper, a watchdog that kills it after $3 s, then the image copy and the lock go
+      '"$1" "$2" >/dev/null 2>&1 & p=$!; (sleep "$3"; kill "$p" 2>/dev/null) & w=$!; wait "$p"; kill "$w" 2>/dev/null; rm -f "$2" "$4"',
+      "rne-ocr-warmup",
+      bin,
+      copy,
+      String(WARMUP_MAX_S),
+      lock,
+    ],
+    { detached: true, stdio: "ignore" },
+  ).unref();
+  return true;
+}
+
 function exists(path: string): Promise<boolean> {
   return stat(path).then(
     () => true,
@@ -34,6 +90,7 @@ export class VisionOcr implements OcrBackend {
   constructor(
     private runner: typeof defaultRun = defaultRun,
     private cacheDir: string = defaultOcrCacheDir(),
+    private warmup: typeof startVisionWarmup = startVisionWarmup,
   ) {}
 
   /** Named after the source hash, so editing the Swift can never serve a stale helper. */
@@ -87,10 +144,20 @@ export class VisionOcr implements OcrBackend {
     // A non-zero exit surfaces from run() as "<bin> failed: <stderr>" — the
     // helper's own message (bad language, undecodable image), which is what
     // the agent should read.
-    const { stdout } = await this.runner(bin, args, {
-      timeoutMs: TIMEOUTS.ocr,
-      hint: "Vision OCR on one screenshot normally takes about a second.",
-    });
+    let stdout: string;
+    try {
+      ({ stdout } = await this.runner(bin, args, { timeoutMs: TIMEOUTS.ocr }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/timed out/i.test(msg)) throw err;
+      const started = await this.warmup(bin, pngPath);
+      throw new DriverError(
+        `Vision OCR timed out after ${TIMEOUTS.ocr / 1000}s (normally about a second). Apple Vision is most likely ` +
+          "compiling its text model for the Neural Engine, which happens once after a macOS update and takes a few minutes. " +
+          `${started ? "That compile now continues in the background." : "A background compile is already running."} ` +
+          "Don't wait for it: read the screen with get_layout or observe now, and retry read_screen_text in a few minutes.",
+      );
+    }
     let parsed: any;
     try {
       parsed = JSON.parse(stdout);
