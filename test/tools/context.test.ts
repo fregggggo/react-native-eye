@@ -61,3 +61,30 @@ describe("an explicit device and the JS connection must be the same device", () 
     expect(ctx.conn).toBeDefined();
   });
 });
+
+// Benchmark 2026-12-02: a phone left plugged in made every session's first observe a refused call.
+describe("several booted devices and no connection yet", () => {
+  afterEach(() => getRegistry().setDefaultPort(undefined));
+
+  async function metroWith(deviceNames: string[]) {
+    metro = await startFakeMetro({ port: 0, targets: deviceNames.map((d, i) => ({ id: `t${i}`, title: "app", deviceName: d }) as any) });
+    getRegistry().setDefaultPort(metro.port);
+  }
+
+  it("picks the device whose app is attached to Metro", async () => {
+    await metroWith(["iPhone 17 Pro Max", "iPhone 17 Pro Max"]); // RN lists a second "UI" page per app
+    const ctx = await deviceContext({ drivers });
+    expect(ctx.udid).toBe("SIM-1");
+    expect(ctx.conn).toBeUndefined();
+  });
+
+  it("still refuses when apps on two devices are attached", async () => {
+    await metroWith(["iPhone 17 Pro Max", "sdk_gphone64_arm64 - 16 - API 36"]);
+    await expect(deviceContext({ drivers })).rejects.toThrow(/2 booted devices — pass device/);
+  });
+
+  it("still refuses when no app is attached", async () => {
+    await metroWith([]);
+    await expect(deviceContext({ drivers })).rejects.toThrow(/2 booted devices — pass device/);
+  });
+});

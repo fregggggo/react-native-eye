@@ -31,10 +31,32 @@ function sameDevice(conn: Connection, resolved: ResolvedDevice, explicit: string
   return a.length === 0 || b.length === 0 || a.includes(b) || b.includes(a);
 }
 
+/**
+ * Several booted devices and no connection yet (the first call of a session):
+ * the device running the one app attached to Metro is the one meant. A phone
+ * left plugged in used to cost every session a refused first call. Only on the
+ * refusal path, so the common case never scans Metro.
+ */
+async function resolveUnbound(opts: (DriverOpts & { device?: string }) | undefined): Promise<ResolvedDevice> {
+  try {
+    return await activeDriver(opts);
+  } catch (err) {
+    if (opts?.device || !(err instanceof UserInputError) || !/booted devices — pass device/.test(err.message)) throw err;
+    const targets = await getRegistry()
+      .listTargets()
+      .catch(() => []);
+    const names = new Set(targets.map((t) => t.target.deviceName).filter((n): n is string => !!n));
+    if (names.size !== 1) throw err;
+    return activeDriver({ ...opts, boundTo: [...names][0] });
+  }
+}
+
 export async function deviceContext(opts?: DriverOpts & { device?: string }): Promise<ToolCtx> {
   const { conn, lost } = await getRegistry().optionalOrLast();
   const bound = conn ?? lost?.conn;
-  const resolved = await activeDriver({ ...opts, boundTo: bound?.meta.deviceName, boundId: bound?.meta.deviceId });
+  const resolved = bound
+    ? await activeDriver({ ...opts, boundTo: bound.meta.deviceName, boundId: bound.meta.deviceId })
+    : await resolveUnbound(opts);
   return {
     ...resolved,
     conn: conn && sameDevice(conn, resolved, opts?.device) ? conn : undefined,
